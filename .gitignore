@@ -1,0 +1,9 @@
+bin/
+obj/
+publish/
+release/win-x64/
+frontend/node_modules/
+.vs/
+*.user
+*.suo
+*.log
