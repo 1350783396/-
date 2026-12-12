@@ -5,7 +5,10 @@
         <h1>电商多平台智能对账 &amp; SKU 真实利润核算台</h1>
         <div class="subtitle">支持抖店 / 拼多多 CSV &amp; XLSX 流式解析 · 区分仅退款未发货 vs 退货退款照扣运费 · 4-Sheet 底稿导出</div>
       </div>
-      <div style="display:flex;gap:10px;align-items:center;">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <span style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;font-size:12px;font-weight:700;">
+          🔒 纯本地运行 · 数据零上云
+        </span>
         <button class="btn" @click="licenseModalVisible = true">
           <span :class="license.isActivated ? 'badge badge-success' : 'badge badge-warning'">
             {{ license.isActivated ? '专业版已激活' : `免费试用 ${license.trialRemaining}/${license.trialLimit}` }}
@@ -56,8 +59,13 @@
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-        <div style="color:#6b7280;font-size:12px;">
-          提示：上传后系统自动读取首行表头并匹配字段，点击“字段映射配置”可手动调整并持久化保存。
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn" :disabled="running" @click="runDemo">
+            {{ running ? '演示核算中...' : '🧪 一键跑 2 万行仿真账单演示' }}
+          </button>
+          <button class="btn" @click="openMappingToolbar">
+            ⚙️ 自定义表头映射
+          </button>
         </div>
         <button class="btn btn-primary" :disabled="!files.Orders || running" @click="runReconcile">
           {{ running ? '正在流式解析与对账核算...' : '开始智能对账与利润核算' }}
@@ -140,7 +148,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in report.skuSummaries" :key="s.skuId">
+              <tr v-for="s in report.skuSummaries" :key="s.skuId" :style="s.netProfit < 0 ? { backgroundColor: '#fef2f2' } : {}">
                 <td style="font-family:monospace;">{{ s.skuId }}</td>
                 <td>{{ s.skuName }}</td>
                 <td class="num">{{ s.totalOrders }}</td>
@@ -154,9 +162,10 @@
                 <td class="num" :class="s.netProfit >= 0 ? 'pos' : 'neg'">¥{{ fmt(s.netProfit) }}</td>
                 <td class="num" :class="s.profitMarginPct >= 0 ? 'pos' : 'neg'">{{ s.profitMarginPct }}%</td>
                 <td>
+                  <span v-if="s.netProfit < 0" class="badge badge-critical" style="margin-right:4px;">倒贴亏损</span>
                   <span v-if="s.isLossMakingBestseller" class="badge badge-critical" style="margin-right:4px;">亏损爆款红警</span>
                   <span v-if="s.isMissingCost" class="badge badge-warning">缺失成本</span>
-                  <span v-if="!s.isLossMakingBestseller && !s.isMissingCost" class="badge badge-success">健康</span>
+                  <span v-if="s.netProfit >= 0 && !s.isLossMakingBestseller && !s.isMissingCost" class="badge badge-success">健康</span>
                 </td>
               </tr>
             </tbody>
@@ -244,10 +253,9 @@
     <MappingModal
       :visible="mappingModal.visible"
       :dataset-type="mappingModal.datasetType"
-      :dataset-label="mappingModal.datasetLabel"
-      :headers="mappingModal.headers"
-      :target-fields="mappingModal.targetFields"
-      :initial-mapping="mappingModal.initialMapping"
+      :allow-switch-type="mappingModal.allowSwitchType"
+      :inspect-cache="inspectCache"
+      :custom-mappings="customMappings"
       @close="mappingModal.visible = false"
       @saved="onMappingSaved"
     />
@@ -293,10 +301,7 @@ const licenseModalVisible = ref(false)
 const mappingModal = reactive({
   visible: false,
   datasetType: 'Orders',
-  datasetLabel: '',
-  headers: [],
-  targetFields: [],
-  initialMapping: {}
+  allowSwitchType: false
 })
 
 onMounted(async () => {
@@ -342,19 +347,41 @@ async function handleFileSelected(key, file) {
 }
 
 function openMapping(key) {
-  const info = inspectCache[key]
-  if (!info) return
-  const slot = slots.find(s => s.key === key)
   mappingModal.datasetType = key
-  mappingModal.datasetLabel = slot?.label || key
-  mappingModal.headers = info.headers || []
-  mappingModal.targetFields = info.targetFields || []
-  mappingModal.initialMapping = customMappings[key] || info.suggestedMapping || {}
+  mappingModal.allowSwitchType = false
+  mappingModal.visible = true
+}
+
+function openMappingToolbar() {
+  mappingModal.datasetType = 'Orders'
+  mappingModal.allowSwitchType = true
   mappingModal.visible = true
 }
 
 function onMappingSaved({ datasetType, mapping }) {
   customMappings[datasetType] = mapping
+}
+
+async function runDemo() {
+  running.value = true
+  errorBanner.value = ''
+  try {
+    const res = await fetch('/api/reconcile/demo', { method: 'POST' })
+    const data = await res.json()
+    if (!res.ok) {
+      errorBanner.value = data.message || '演示核算失败'
+      return
+    }
+    report.value = data
+    activeTab.value = 'sku'
+    orderPage.items = data.orderDetailsPreview || []
+    orderPage.total = data.totalOrderDetails || 0
+    orderPage.page = 1
+  } catch (err) {
+    errorBanner.value = '演示请求失败：' + err.message
+  } finally {
+    running.value = false
+  }
 }
 
 async function runReconcile() {

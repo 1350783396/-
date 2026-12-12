@@ -183,6 +183,53 @@ app.MapPost("/api/reconcile", async (
     });
 });
 
+app.MapPost("/api/reconcile/demo", (
+    MappingService mappingService,
+    TabularReaderService reader,
+    ReconciliationEngine engine,
+    ConcurrentDictionary<string, ReconciliationReport> reportStore) =>
+{
+    var mockDir = ResolveMockDataDirectory();
+    if (mockDir == null)
+    {
+        return Results.NotFound(new { message = "未找到内置 mock_data 目录，请确认 mock_data 与程序在同一目录。" });
+    }
+
+    List<T> ParseMockFile<T>(string fileName, DatasetType type, Func<Stream, string, Dictionary<string, string>, List<T>> parser)
+    {
+        var fullPath = Path.Combine(mockDir, fileName);
+        if (!File.Exists(fullPath)) return new List<T>();
+
+        using var fs = File.OpenRead(fullPath);
+        var headers = reader.ReadHeaders(fs, fileName);
+        fs.Position = 0;
+
+        var saved = mappingService.GetSavedMapping(type);
+        var map = saved.Count > 0 ? saved : mappingService.SuggestMapping(type, headers);
+        return parser(fs, fileName, map);
+    }
+
+    var orders = ParseMockFile("orders_20k.csv", DatasetType.Orders, reader.ParseOrders);
+    var funds = ParseMockFile("funds_20k.csv", DatasetType.Funds, reader.ParseFunds);
+    var ads = ParseMockFile("ad_spend.csv", DatasetType.AdSpend, reader.ParseAdSpend);
+    var costs = ParseMockFile("sku_costs.csv", DatasetType.SkuCost, reader.ParseSkuCosts);
+
+    var report = engine.Reconcile(orders, funds, ads, costs);
+    reportStore[report.ReportId] = report;
+
+    return Results.Ok(new
+    {
+        isDemo = true,
+        reportId = report.ReportId,
+        generatedAt = report.GeneratedAt,
+        overview = report.Overview,
+        skuSummaries = report.SkuSummaries,
+        alerts = report.Alerts,
+        orderDetailsPreview = report.OrderDetails.Take(200).ToList(),
+        totalOrderDetails = report.OrderDetails.Count
+    });
+});
+
 app.MapGet("/api/reports/{reportId}/orders", (
     string reportId,
     int page,
@@ -294,5 +341,29 @@ app.Lifetime.ApplicationStarted.Register(() =>
 });
 
 app.Run();
+
+static string? ResolveMockDataDirectory()
+{
+    var candidates = new[]
+    {
+        Path.Combine(AppContext.BaseDirectory, "mock_data"),
+        Path.Combine(Directory.GetCurrentDirectory(), "mock_data")
+    };
+
+    foreach (var dir in candidates)
+    {
+        if (Directory.Exists(dir)) return dir;
+    }
+
+    var current = new DirectoryInfo(Directory.GetCurrentDirectory());
+    for (int i = 0; i < 4 && current != null; i++)
+    {
+        var probe = Path.Combine(current.FullName, "mock_data");
+        if (Directory.Exists(probe)) return probe;
+        current = current.Parent;
+    }
+
+    return null;
+}
 
 public partial class Program { }
