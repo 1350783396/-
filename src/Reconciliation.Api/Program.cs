@@ -148,15 +148,17 @@ app.MapPost("/api/reconcile", async (
         var headers = reader.ReadHeaders(ms, file.FileName);
         ms.Position = 0;
 
-        Dictionary<string, string> map;
+        var map = mappingService.SuggestMapping(type, headers);
         if (customMappings != null && customMappings.TryGetValue(type.ToString(), out var provided) && provided.Count > 0)
         {
-            map = provided;
+            foreach (var kv in provided)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Value) && headers.Any(h => string.Equals(h, kv.Value.Trim(), StringComparison.OrdinalIgnoreCase)))
+                {
+                    map[kv.Key] = kv.Value.Trim();
+                }
+            }
             mappingService.SaveMapping(type, map);
-        }
-        else
-        {
-            map = mappingService.SuggestMapping(type, headers);
         }
 
         return parser(ms, file.FileName, map);
@@ -204,8 +206,8 @@ app.MapPost("/api/reconcile/demo", (
         var headers = reader.ReadHeaders(fs, fileName);
         fs.Position = 0;
 
-        var saved = mappingService.GetSavedMapping(type);
-        var map = saved.Count > 0 ? saved : mappingService.SuggestMapping(type, headers);
+        // Demo always uses clean auto-matching so user's saved custom mappings never break built-in mock_data
+        var map = mappingService.SuggestMapping(type, headers, useSavedProfile: false);
         return parser(fs, fileName, map);
     }
 

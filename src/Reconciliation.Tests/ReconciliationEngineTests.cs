@@ -135,4 +135,82 @@ public class ReconciliationEngineTests
         Assert.Contains("订单对账明细", sheetNames);
         Assert.Contains("异常预警清单", sheetNames);
     }
+
+    [Fact]
+    public void MappingService_PartialSavedMapping_StillAutoMatchesRemainingFields()
+    {
+        var tempMap = Path.Combine(Path.GetTempPath(), $"map_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var svc = new MappingService(tempMap);
+            // Save a partial/mismatched mapping like the user had
+            svc.SaveMapping(DatasetType.Orders, new Dictionary<string, string> { ["SkuId"] = "不存在的列" });
+
+            var headers = new[] { "\uFEFF主订单编号", "商家编码", "买家实付", "订单状态" };
+            var merged = svc.SuggestMapping(DatasetType.Orders, headers, useSavedProfile: true);
+
+            Assert.Equal("主订单编号", merged["OrderId"]);
+            Assert.Equal("商家编码", merged["SkuId"]);
+            Assert.Equal("买家实付", merged["ActualPaidAmount"]);
+            Assert.Equal("订单状态", merged["OrderStatus"]);
+        }
+        finally
+        {
+            if (File.Exists(tempMap)) File.Delete(tempMap);
+        }
+    }
+
+    [Fact]
+    public void MockData_20kCsv_ReconcilesAllOrdersAndDetectsAllAlertTypes()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? mockDir = null;
+        while (dir != null)
+        {
+            var candidate = Path.Combine(dir.FullName, "mock_data");
+            if (Directory.Exists(candidate))
+            {
+                mockDir = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(mockDir);
+
+        var reader = new TabularReaderService();
+        var mapping = new MappingService(Path.Combine(Path.GetTempPath(), $"map_20k_{Guid.NewGuid():N}.json"));
+        var engine = new ReconciliationEngine();
+
+        List<T> Load<T>(string file, DatasetType type, Func<Stream, string, Dictionary<string, string>, List<T>> parser)
+        {
+            using var fs = File.OpenRead(Path.Combine(mockDir!, file));
+            var headers = reader.ReadHeaders(fs, file);
+            fs.Position = 0;
+            var map = mapping.SuggestMapping(type, headers, useSavedProfile: false);
+            return parser(fs, file, map);
+        }
+
+        var orders = Load("orders_20k.csv", DatasetType.Orders, reader.ParseOrders);
+        var funds = Load("funds_20k.csv", DatasetType.Funds, reader.ParseFunds);
+        var ads = Load("ad_spend.csv", DatasetType.AdSpend, reader.ParseAdSpend);
+        var costs = Load("sku_costs.csv", DatasetType.SkuCost, reader.ParseSkuCosts);
+
+        Assert.Equal(20000, orders.Count);
+        Assert.True(funds.Count > 20000);
+        Assert.Equal(8, ads.Count);
+        Assert.Equal(6, costs.Count);
+
+        var report = engine.Reconcile(orders, funds, ads, costs);
+
+        Assert.Equal(20000, report.Overview.TotalOrderRows);
+        Assert.Equal(8, report.SkuSummaries.Count);
+        Assert.True(report.Overview.CompletedOrderCount > 15000);
+        Assert.True(report.Overview.RefundOnlyUnshippedCount > 1000);
+        Assert.True(report.Overview.ReturnRefundShippedCount > 1000);
+        Assert.True(report.Overview.LossMakingBestsellerCount >= 1);
+        Assert.Equal(2, report.Overview.MissingCostSkuCount);
+        Assert.True(report.Overview.CrossPeriodRefundCount >= 120);
+        Assert.Contains(report.SkuSummaries, s => s.SkuId == "SKU-1002" && s.NetProfit < 0 && s.IsLossMakingBestseller);
+    }
 }

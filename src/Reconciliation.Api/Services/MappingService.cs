@@ -74,23 +74,29 @@ public class MappingService
             .ToList();
     }
 
-    public Dictionary<string, string> SuggestMapping(DatasetType type, IEnumerable<string> headers)
+    public Dictionary<string, string> SuggestMapping(DatasetType type, IEnumerable<string> headers, bool useSavedProfile = true)
     {
-        var headerList = headers.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Trim()).ToList();
+        var headerList = headers
+            .Select(h => (h ?? string.Empty).Trim('\uFEFF', ' ', '\t', '\r', '\n'))
+            .Where(h => !string.IsNullOrEmpty(h))
+            .ToList();
         var headerSet = new HashSet<string>(headerList, StringComparer.OrdinalIgnoreCase);
         var suggested = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Check persisted user mapping first
-        lock (_lock)
+        // 1. Check persisted user mapping first (when enabled)
+        if (useSavedProfile)
         {
-            if (_profile.Profiles.TryGetValue(type.ToString(), out var saved))
+            lock (_lock)
             {
-                foreach (var kv in saved)
+                if (_profile.Profiles.TryGetValue(type.ToString(), out var saved))
                 {
-                    var matchedHeader = headerList.FirstOrDefault(h => string.Equals(h, kv.Value, StringComparison.OrdinalIgnoreCase));
-                    if (matchedHeader != null)
+                    foreach (var kv in saved)
                     {
-                        suggested[kv.Key] = matchedHeader;
+                        var matchedHeader = headerList.FirstOrDefault(h => string.Equals(h, kv.Value?.Trim('\uFEFF', ' '), StringComparison.OrdinalIgnoreCase));
+                        if (matchedHeader != null)
+                        {
+                            suggested[kv.Key] = matchedHeader;
+                        }
                     }
                 }
             }

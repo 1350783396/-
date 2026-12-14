@@ -25,14 +25,14 @@ public class TabularReaderService
             }).FirstOrDefault() as IDictionary<string, object>;
 
             return firstRow?.Values
-                .Select(v => v?.ToString()?.Trim() ?? string.Empty)
+                .Select(v => v?.ToString()?.Trim('\uFEFF', ' ', '\t', '\r', '\n') ?? string.Empty)
                 .Where(v => !string.IsNullOrEmpty(v))
                 .ToList() ?? new List<string>();
         }
 
         var xlsxFirst = MiniExcel.Query(stream, useHeaderRow: false, excelType: ExcelType.XLSX).FirstOrDefault() as IDictionary<string, object>;
         return xlsxFirst?.Values
-            .Select(v => v?.ToString()?.Trim() ?? string.Empty)
+            .Select(v => v?.ToString()?.Trim('\uFEFF', ' ', '\t', '\r', '\n') ?? string.Empty)
             .Where(v => !string.IsNullOrEmpty(v))
             .ToList() ?? new List<string>();
     }
@@ -187,12 +187,18 @@ public class TabularReaderService
         }
     }
 
-    private static string GetString(IDictionary<string, object> row, Dictionary<string, string> map, string targetField)
+    private static string? FindColumnKey(IDictionary<string, object> row, Dictionary<string, string> map, string targetField)
     {
         if (!map.TryGetValue(targetField, out var colName) || string.IsNullOrWhiteSpace(colName))
-            return string.Empty;
+            return null;
 
-        var key = row.Keys.FirstOrDefault(k => string.Equals(k?.Trim(), colName.Trim(), StringComparison.OrdinalIgnoreCase));
+        var cleanCol = colName.Trim('\uFEFF', ' ', '\t');
+        return row.Keys.FirstOrDefault(k => string.Equals(k?.Trim('\uFEFF', ' ', '\t'), cleanCol, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string GetString(IDictionary<string, object> row, Dictionary<string, string> map, string targetField)
+    {
+        var key = FindColumnKey(row, map, targetField);
         if (key == null || row[key] == null) return string.Empty;
         return row[key].ToString()?.Trim() ?? string.Empty;
     }
@@ -216,10 +222,7 @@ public class TabularReaderService
 
     private static DateTime? GetDateTime(IDictionary<string, object> row, Dictionary<string, string> map, string targetField)
     {
-        if (!map.TryGetValue(targetField, out var colName) || string.IsNullOrWhiteSpace(colName))
-            return null;
-
-        var key = row.Keys.FirstOrDefault(k => string.Equals(k?.Trim(), colName.Trim(), StringComparison.OrdinalIgnoreCase));
+        var key = FindColumnKey(row, map, targetField);
         if (key == null || row[key] == null) return null;
 
         if (row[key] is DateTime dt) return dt;
