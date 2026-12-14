@@ -317,30 +317,91 @@ if (!app.Urls.Any())
     app.Urls.Add(url);
 }
 
-app.Lifetime.ApplicationStarted.Register(() =>
-{
-    var autoOpen = Environment.GetEnvironmentVariable("ASPNETCORE_AUTO_OPEN");
-    if (!string.Equals(autoOpen, "false", StringComparison.OrdinalIgnoreCase)
-        && RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-        && !app.Environment.IsEnvironment("Testing"))
-    {
-        try
-        {
-            var targetUrl = app.Urls.FirstOrDefault() ?? url;
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = targetUrl,
-                UseShellExecute = true
-            });
-        }
-        catch
-        {
-            // Ignore browser launch errors in headless environments
-        }
-    }
-});
+var autoOpen = !string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_AUTO_OPEN"), "false", StringComparison.OrdinalIgnoreCase);
+var isDesktopMode = autoOpen && RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !app.Environment.IsEnvironment("Testing");
 
-app.Run();
+// If already running on this port, open browser and exit cleanly without starting a duplicate instance
+if (isDesktopMode && IsServerAlreadyRunning(url))
+{
+    OpenBrowser(url);
+    return;
+}
+
+if (isDesktopMode)
+{
+    app.Start();
+    OpenBrowser(url);
+
+    var trayDone = new ManualResetEventSlim(false);
+    var trayThread = new Thread(() =>
+    {
+        System.Windows.Forms.Application.EnableVisualStyles();
+        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+
+        using var trayIcon = new System.Windows.Forms.NotifyIcon
+        {
+            Icon = System.Drawing.SystemIcons.Application,
+            Text = "电商智能对账 & SKU利润核算台 (运行中)",
+            Visible = true
+        };
+
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add("打开对账工作台", null, (_, _) => OpenBrowser(url));
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add("退出程序", null, (_, _) =>
+        {
+            trayIcon.Visible = false;
+            System.Windows.Forms.Application.ExitThread();
+        });
+
+        trayIcon.ContextMenuStrip = menu;
+        trayIcon.DoubleClick += (_, _) => OpenBrowser(url);
+        trayIcon.ShowBalloonTip(2500, "电商对账核算台已启动", "纯本地运行中，右键右下角托盘图标可重新打开或退出。", System.Windows.Forms.ToolTipIcon.Info);
+
+        System.Windows.Forms.Application.Run();
+        trayDone.Set();
+    });
+    trayThread.SetApartmentState(ApartmentState.STA);
+    trayThread.IsBackground = true;
+    trayThread.Start();
+
+    trayDone.Wait();
+    await app.StopAsync();
+}
+else
+{
+    app.Run();
+}
+
+static bool IsServerAlreadyRunning(string baseUrl)
+{
+    try
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(500) };
+        using var resp = client.GetAsync($"{baseUrl.TrimEnd('/')}/api/health").GetAwaiter().GetResult();
+        return resp.IsSuccessStatusCode;
+    }
+    catch
+    {
+        return false;
+    }
+}
+
+static void OpenBrowser(string targetUrl)
+{
+    try
+    {
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = targetUrl,
+            UseShellExecute = true
+        });
+    }
+    catch
+    {
+        // Ignore browser launch errors
+    }
+}
 
 static string? ResolveMockDataDirectory()
 {
